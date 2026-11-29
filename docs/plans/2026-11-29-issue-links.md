@@ -34,7 +34,7 @@ Notes for whoever runs this plan:
   - The migration SQL only creates the enum, the table, its unique key, its index and its foreign keys (`ON DELETE CASCADE` for source and target, `SET NULL` for the creator).
   - `npm run check` is green.
 - Covers: AC 1
-- [ ] Done
+- [x] Done
 
 ## Task 2: Validate link input
 - Files: `src/lib/validation.ts`, `tests/validation.test.ts`

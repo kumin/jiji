@@ -55,6 +55,8 @@ model User {
   reportedIssues Issue[] @relation("IssueReporter")
 
   apiTokens ApiToken[]
+
+  createdLinks IssueLink[]
 }
 
 /// A personal access token for the MCP endpoint. Only a SHA-256 hash of the
@@ -100,10 +102,38 @@ model Issue {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  /// Links where this issue is the source (for BLOCKS: the issues it blocks).
+  outgoingLinks IssueLink[] @relation("LinkSource")
+  /// Links where this issue is the target (for BLOCKS: the issues blocking it).
+  incomingLinks IssueLink[] @relation("LinkTarget")
+
   @@index([status])
   @@index([priority])
   @@index([assigneeId])
   @@index([dashboardId, status])
+}
+
+enum IssueLinkType {
+  BLOCKS
+  RELATES_TO
+}
+
+/// A link between two issues. For BLOCKS, the source blocks the target. For
+/// RELATES_TO the direction is just the order it was created in; reads and the
+/// duplicate check look both ways.
+model IssueLink {
+  id          String        @id @default(cuid())
+  type        IssueLinkType
+  sourceId    String
+  source      Issue         @relation("LinkSource", fields: [sourceId], references: [id], onDelete: Cascade)
+  targetId    String
+  target      Issue         @relation("LinkTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  createdById String?
+  createdBy   User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime      @default(now())
+
+  @@unique([sourceId, targetId, type])
+  @@index([targetId])
 }
 
 /// A space that groups issues, e.g. one per project or team. Names are unique
