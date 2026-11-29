@@ -1,6 +1,12 @@
 import type { IssueStatus } from "@/generated/prisma/enums";
 
-import { STATUS_META } from "@/lib/issue";
+import { issueKey, parseIssueRef, STATUS_META } from "@/lib/issue";
+import type { ActionError, ActionResult } from "@/lib/issue-actions";
+import { type Actor, denyReason } from "@/lib/permissions";
+import { prisma } from "@/lib/prisma";
+import { isWriteConflict } from "@/lib/prisma-errors";
+import type { IssueLinkDTO, LinkedIssueDTO } from "@/lib/types";
+import { fieldErrors, issueLinkCreateSchema } from "@/lib/validation";
 
 /**
  * Links between issues. "Blocks" is directional (the source blocks the
@@ -66,4 +72,137 @@ export function blockedMessage(
   const list =
     named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
   return `${key} is blocked by ${list}`;
+}
+
+// --- Database operations ------------------------------------------------------
+// Same contract as issue-actions.ts: permission first, then validation, and a
+// failure carries the REST status and body (MCP turns it into a message).
+
+function fail(status: number, body: ActionError["body"]): ActionError {
+  return { ok: false, status, body };
+}
+
+const LINKED_ISSUE_SELECT = { id: true, number: true, title: true, status: true } as const;
+
+type LinkedIssueRow = { id: string; number: number; title: string; status: IssueStatus };
+
+export function toLinkedIssueDTO(issue: LinkedIssueRow): LinkedIssueDTO {
+  return { id: issue.id, key: issueKey(issue.number), title: issue.title, status: issue.status };
+}
+
+class LinkRefused extends Error {
+  constructor(readonly refusal: ActionError) {
+    super(refusal.body.error);
+  }
+}
+
+/** Link the issue `issueId` to another one, as `actor`. */
+export async function addLink(
+  actor: Actor,
+  issueId: string,
+  input: unknown,
+): Promise<ActionResult<IssueLinkDTO>> {
+  const reason = denyReason(actor, "issue:edit");
+  if (reason) return fail(403, { error: "Forbidden", reason });
+
+  const parsed = issueLinkCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return fail(400, { error: "Validation failed", fields: fieldErrors(parsed.error) });
+  }
+
+  const issue = await prisma.issue.findUnique({ where: { id: issueId }, select: { id: true } });
+  if (!issue) return fail(404, { error: "Issue not found" });
+
+  const other = await prisma.issue.findUnique({
+    where: parseIssueRef(parsed.data.issue),
+    select: { id: true },
+  });
+  if (!other) {
+    return fail(400, {
+      error: "Validation failed",
+      fields: { issue: `Issue ${parsed.data.issue} not found` },
+    });
+  }
+  if (other.id === issue.id) {
+    return fail(400, {
+      error: "Validation failed",
+      fields: { issue: "An issue can't link to itself" },
+    });
+  }
+
+  const link = normalizeLink(issue.id, parsed.data.type, other.id);
+
+  try {
+    // Serializable, so two people adding the two halves of a loop at the same
+    // moment can't both pass the check; the loser gets a write conflict.
+    const created = await prisma.$transaction(
+      async (tx) => {
+        const duplicate = await tx.issueLink.findFirst({
+          where:
+            link.type === "BLOCKS"
+              ? { type: "BLOCKS", sourceId: link.sourceId, targetId: link.targetId }
+              : {
+                  type: "RELATES_TO",
+                  OR: [
+                    { sourceId: link.sourceId, targetId: link.targetId },
+                    { sourceId: link.targetId, targetId: link.sourceId },
+                  ],
+                },
+          select: { id: true },
+        });
+        if (duplicate) {
+          throw new LinkRefused(fail(409, { error: "Those issues are already linked" }));
+        }
+
+        if (link.type === "BLOCKS") {
+          const all = await tx.issueLink.findMany({
+            where: { type: "BLOCKS" },
+            select: { sourceId: true, targetId: true },
+          });
+          const edges = new Map<string, string[]>();
+          for (const edge of all) {
+            edges.set(edge.sourceId, [...(edges.get(edge.sourceId) ?? []), edge.targetId]);
+          }
+          // Adding source → target closes a loop if target already reaches source.
+          const path = findBlocksPath(edges, link.targetId, link.sourceId);
+          if (path) {
+            const issues = await tx.issue.findMany({
+              where: { id: { in: path } },
+              select: { id: true, number: true },
+            });
+            const keyOf = new Map(issues.map((row) => [row.id, issueKey(row.number)]));
+            const keys = path.map((id) => keyOf.get(id) ?? id);
+            throw new LinkRefused(fail(409, { error: loopMessage(keys), path: keys }));
+          }
+        }
+
+        return tx.issueLink.create({
+          data: { ...link, createdById: actor.id },
+          select: {
+            id: true,
+            type: true,
+            source: { select: LINKED_ISSUE_SELECT },
+            target: { select: LINKED_ISSUE_SELECT },
+          },
+        });
+      },
+      { isolationLevel: "Serializable" },
+    );
+
+    return {
+      ok: true,
+      value: {
+        id: created.id,
+        type: created.type,
+        source: toLinkedIssueDTO(created.source),
+        target: toLinkedIssueDTO(created.target),
+      },
+    };
+  } catch (error) {
+    if (error instanceof LinkRefused) return error.refusal;
+    if (isWriteConflict(error)) {
+      return fail(409, { error: "Links were changed at the same time. Try again." });
+    }
+    throw error;
+  }
 }

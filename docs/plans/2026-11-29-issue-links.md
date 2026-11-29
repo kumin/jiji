@@ -111,7 +111,7 @@ Notes for whoever runs this plan:
   - Add `ActionErrorBody.path?: string[]` in `issue-actions.ts`.
 - Verify: `npm test`, then `npm run check`.
 - Covers: AC 2 (create), 3, 4, 5 (create)
-- [ ] Done
+- [x] Done
 
 ## Task 5: Remove links (`DELETE /api/issues/{id}/links/{linkId}`)
 - Files:
