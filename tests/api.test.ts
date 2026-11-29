@@ -1803,6 +1803,7 @@ describe("mcp read tools", () => {
     assert.equal(limited.total, 3);
     assert.deepEqual(Object.keys(limited.issues[0]!).sort(), [
       "assignee",
+      "blocked",
       "dashboard",
       "dueDate",
       "id",
@@ -1922,6 +1923,521 @@ describe("security hardening", () => {
   });
 });
 
+type IssueRef = { id: string; key: string };
+
+/** An issue created through the API by `client`, cleaned up after the run. */
+async function newIssue(client: Client, title: string): Promise<IssueRef> {
+  const response = await client.request("/api/issues", {
+    method: "POST",
+    body: JSON.stringify({ title, dashboardId: testDashboardId }),
+  });
+  assert.equal(response.status, 201, `create ${title}`);
+  const { issue } = await response.json();
+  created.push(issue.id);
+  return { id: issue.id, key: issue.key };
+}
+
+/** POST /api/issues/{id}/links as `client`. */
+function linkIssue(client: Client, issueId: string, body: Record<string, unknown>) {
+  return client.request(`/api/issues/${issueId}/links`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+async function linkCount(...ids: string[]) {
+  const { prisma } = await import("@/lib/prisma");
+  return prisma.issueLink.count({
+    where: { OR: [{ sourceId: { in: ids } }, { targetId: { in: ids } }] },
+  });
+}
+
+describe("issue links: create", () => {
+  const member = createClient();
+  const viewer = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Linker", "MEMBER");
+    await signInAs(viewer, "E2E Link Viewer", "VIEWER");
+  });
+
+  it("creates each link type, by key or by id", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E link A");
+    const b = await newIssue(member, "E2E link B");
+    const c = await newIssue(member, "E2E link C");
+
+    const blocks = await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    assert.equal(blocks.status, 201);
+    const { link } = await blocks.json();
+    assert.equal(link.type, "BLOCKS");
+    assert.equal(link.source.key, a.key);
+    assert.equal(link.target.key, b.key);
+    assert.deepEqual(Object.keys(link.target).sort(), ["id", "key", "status", "title"]);
+
+    const blockedBy = await linkIssue(member, c.id, { type: "BLOCKED_BY", issue: a.id });
+    assert.equal(blockedBy.status, 201);
+    const reversed = (await blockedBy.json()).link;
+    assert.equal(reversed.type, "BLOCKS");
+    assert.equal(reversed.source.key, a.key, "BLOCKED_BY stores the other issue as the blocker");
+    assert.equal(reversed.target.key, c.key);
+
+    const relates = await linkIssue(member, b.id, { type: "RELATES_TO", issue: c.key });
+    assert.equal(relates.status, 201);
+    assert.equal((await relates.json()).link.type, "RELATES_TO");
+  });
+
+  it("rejects bad input without creating anything", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E link bad input");
+    for (const [body, field, message] of [
+      [{ type: "BLOCKS", issue: a.key }, "issue", "An issue can't link to itself"],
+      [{ type: "BLOCKS", issue: "JIJI-999999" }, "issue", "Issue JIJI-999999 not found"],
+      [{ type: "BLOCKS" }, "issue", "Issue is required"],
+      [{ type: "DUPLICATES", issue: "JIJI-1" }, "type", undefined],
+    ] as const) {
+      const response = await linkIssue(member, a.id, body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      const json = await response.json();
+      assert.ok(json.fields?.[field], `${JSON.stringify(body)} → fields.${field}`);
+      if (message) assert.equal(json.fields[field], message);
+    }
+    assert.equal(await linkCount(a.id), 0);
+
+    const missing = await linkIssue(member, "does-not-exist", { type: "BLOCKS", issue: a.key });
+    assert.equal(missing.status, 404);
+  });
+
+  it("refuses duplicates and loops", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E loop A");
+    const b = await newIssue(member, "E2E loop B");
+    const c = await newIssue(member, "E2E loop C");
+    assert.equal((await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key })).status, 201);
+
+    const again = await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    assert.equal(again.status, 409);
+    assert.equal((await again.json()).error, "Those issues are already linked");
+
+    const reverse = await linkIssue(member, b.id, { type: "BLOCKS", issue: a.key });
+    assert.equal(reverse.status, 409);
+    const reverseJson = await reverse.json();
+    assert.equal(reverseJson.error, `That would make a loop: ${a.key} already blocks ${b.key}`);
+    assert.deepEqual(reverseJson.path, [a.key, b.key]);
+
+    assert.equal((await linkIssue(member, b.id, { type: "BLOCKS", issue: c.key })).status, 201);
+    const chain = await linkIssue(member, c.id, { type: "BLOCKS", issue: a.key });
+    assert.equal(chain.status, 409);
+    assert.deepEqual((await chain.json()).path, [a.key, b.key, c.key]);
+
+    assert.equal((await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key })).status, 201);
+    const relatesBack = await linkIssue(member, c.id, { type: "RELATES_TO", issue: a.key });
+    assert.equal(relatesBack.status, 409);
+    assert.equal((await relatesBack.json()).error, "Those issues are already linked");
+    assert.equal(await linkCount(a.id, b.id, c.id), 3);
+  });
+
+  it("refuses Viewers and anonymous callers", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E link perms A");
+    const b = await newIssue(member, "E2E link perms B");
+    const refused = await linkIssue(viewer, a.id, { type: "BLOCKS", issue: b.key });
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).reason, "Viewers can't edit issues");
+    const anonymous = await fetch(`${BASE}/api/issues/${a.id}/links`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "BLOCKS", issue: b.key }),
+      redirect: "manual",
+    });
+    assert.equal(anonymous.status, 401);
+    assert.equal(await linkCount(a.id, b.id), 0);
+  });
+});
+
+describe("issue links: remove", () => {
+  const member = createClient();
+  const viewer = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Unlinker", "MEMBER");
+    await signInAs(viewer, "E2E Unlink Viewer", "VIEWER");
+  });
+
+  async function linkBetween(a: IssueRef, b: IssueRef) {
+    const response = await linkIssue(member, a.id, { type: "RELATES_TO", issue: b.key });
+    assert.equal(response.status, 201);
+    return (await response.json()).link.id as string;
+  }
+
+  function unlink(client: Client, issueId: string, linkId: string) {
+    return client.request(`/api/issues/${issueId}/links/${linkId}`, { method: "DELETE" });
+  }
+
+  it("removes a link from either end", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E unlink A");
+    const b = await newIssue(member, "E2E unlink B");
+    const fromA = await linkBetween(a, b);
+    assert.equal((await unlink(member, a.id, fromA)).status, 204);
+    assert.equal(await linkCount(a.id, b.id), 0);
+
+    const fromB = await linkBetween(a, b);
+    assert.equal((await unlink(member, b.id, fromB)).status, 204);
+    assert.equal(await linkCount(a.id, b.id), 0);
+  });
+
+  it("only removes a link through an issue it involves", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E unlink scope A");
+    const b = await newIssue(member, "E2E unlink scope B");
+    const c = await newIssue(member, "E2E unlink scope C");
+    const linkId = await linkBetween(a, b);
+
+    const wrongIssue = await unlink(member, c.id, linkId);
+    assert.equal(wrongIssue.status, 404);
+    assert.equal((await wrongIssue.json()).error, "Link not found");
+    assert.equal(await linkCount(a.id, b.id), 1);
+
+    assert.equal((await unlink(member, a.id, "does-not-exist")).status, 404);
+  });
+
+  it("refuses Viewers and anonymous callers", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E unlink perms A");
+    const b = await newIssue(member, "E2E unlink perms B");
+    const linkId = await linkBetween(a, b);
+    const refused = await unlink(viewer, a.id, linkId);
+    assert.equal(refused.status, 403);
+    const anonymous = await fetch(`${BASE}/api/issues/${a.id}/links/${linkId}`, {
+      method: "DELETE",
+      redirect: "manual",
+    });
+    assert.equal(anonymous.status, 401);
+    assert.equal(await linkCount(a.id, b.id), 1);
+  });
+});
+
+type LinkEntryJson = { linkId: string; id: string; key: string; title: string; status: string };
+type LinksJson = { blocks: LinkEntryJson[]; blockedBy: LinkEntryJson[]; relatesTo: LinkEntryJson[] };
+
+/** Move an issue through the workflow, one legal step at a time. */
+async function stepTo(client: Client, issueId: string, ...statuses: string[]) {
+  for (const status of statuses) {
+    const response = await client.request(`/api/issues/${issueId}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    });
+    assert.equal(response.status, 200, `${issueId} → ${status}`);
+  }
+}
+
+describe("issue links: reading", () => {
+  const member = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Link Reader", "MEMBER");
+  });
+
+  async function getIssue(id: string) {
+    const response = await member.request(`/api/issues/${id}`);
+    assert.equal(response.status, 200);
+    return (await response.json()).issue as { blocked: boolean; links: LinksJson };
+  }
+
+  it("shows each link on both issues", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E read A");
+    const b = await newIssue(member, "E2E read B");
+    const c = await newIssue(member, "E2E read C");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key });
+
+    const onA = await getIssue(a.id);
+    assert.deepEqual(onA.links.blocks.map((entry) => entry.key), [b.key]);
+    assert.deepEqual(onA.links.relatesTo.map((entry) => entry.key), [c.key]);
+    assert.deepEqual(onA.links.blockedBy, []);
+    assert.deepEqual(Object.keys(onA.links.blocks[0]!).sort(), [
+      "id",
+      "key",
+      "linkId",
+      "status",
+      "title",
+    ]);
+
+    assert.deepEqual((await getIssue(b.id)).links.blockedBy.map((entry) => entry.key), [a.key]);
+    assert.deepEqual((await getIssue(c.id)).links.relatesTo.map((entry) => entry.key), [a.key]);
+  });
+
+  it("flags an issue as blocked until its blockers are done", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E blocker");
+    const b = await newIssue(member, "E2E blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+
+    assert.equal((await getIssue(b.id)).blocked, true);
+    const list = await member.request(`/api/issues?dashboardId=${testDashboardId}`);
+    const listed = ((await list.json()).issues as Array<{ id: string; blocked: boolean }>).find(
+      (issue) => issue.id === b.id,
+    );
+    assert.equal(listed?.blocked, true, "blocked in the list too");
+    assert.equal((await getIssue(a.id)).blocked, false, "the blocker itself isn't blocked");
+
+    await stepTo(member, a.id, "IN_PROGRESS", "IN_REVIEW", "DONE");
+    assert.equal((await getIssue(b.id)).blocked, false, "unblocked once the blocker is done");
+  });
+
+  it("drops a deleted issue's links", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E keeps");
+    const c = await newIssue(member, "E2E deleted");
+    await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key });
+    const deleted = await member.request(`/api/issues/${c.id}`, { method: "DELETE" });
+    assert.equal(deleted.status, 204);
+    assert.deepEqual((await getIssue(a.id)).links.relatesTo, []);
+  });
+});
+
+describe("issue links: blocking", () => {
+  const member = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Blocked Worker", "MEMBER");
+  });
+
+  async function statusOf(id: string) {
+    return (await (await member.request(`/api/issues/${id}`)).json()).issue.status as string;
+  }
+
+  it("won't finish an issue while its blocker is open", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E gate blocker");
+    const b = await newIssue(member, "E2E gate blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    await stepTo(member, a.id, "IN_PROGRESS", "IN_REVIEW");
+    await stepTo(member, b.id, "IN_PROGRESS", "IN_REVIEW");
+
+    const viaTransition = await member.request(`/api/issues/${b.id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(viaTransition.status, 409);
+    assert.deepEqual(await viaTransition.json(), {
+      error: `${b.key} is blocked by ${a.key} (In Review)`,
+      blockedBy: [a.key],
+    });
+
+    const viaPatch = await member.request(`/api/issues/${b.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(viaPatch.status, 409);
+    assert.equal((await viaPatch.json()).error, `${b.key} is blocked by ${a.key} (In Review)`);
+    assert.equal(await statusOf(b.id), "IN_REVIEW");
+
+    await stepTo(member, a.id, "DONE");
+    await stepTo(member, b.id, "DONE");
+    assert.equal(await statusOf(b.id), "DONE");
+  });
+
+  it("names every open blocker", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E two blockers A");
+    const c = await newIssue(member, "E2E two blockers C");
+    const b = await newIssue(member, "E2E two blockers B");
+    await linkIssue(member, b.id, { type: "BLOCKED_BY", issue: a.key });
+    await linkIssue(member, b.id, { type: "BLOCKED_BY", issue: c.key });
+    await stepTo(member, b.id, "IN_PROGRESS", "IN_REVIEW");
+    const response = await member.request(`/api/issues/${b.id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal(
+      (await response.json()).error,
+      `${b.key} is blocked by ${a.key} (To Do) and ${c.key} (To Do)`,
+    );
+  });
+
+  it("still reports an illegal jump as a workflow error first", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E jump blocker");
+    const b = await newIssue(member, "E2E jump blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    const response = await member.request(`/api/issues/${b.id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, /cannot move straight to/);
+  });
+});
+
+describe("mcp issue links", () => {
+  const member = createClient();
+  const viewer = createClient();
+  let asMember: Awaited<ReturnType<typeof mcp>>;
+  let asViewer: Awaited<ReturnType<typeof mcp>>;
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E MCP Linker", "MEMBER");
+    await signInAs(viewer, "E2E MCP Link Viewer", "VIEWER");
+    asMember = await mcp((await createToken(member)).token);
+    asViewer = await mcp((await createToken(viewer)).token);
+  });
+
+  it("links, shows, enforces and unlinks", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E mcp link A");
+    const b = await newIssue(member, "E2E mcp link B");
+
+    const linked = await asMember.call("link_issues", {
+      issue: a.key,
+      type: "BLOCKS",
+      target: b.key,
+    });
+    assert.equal(linked.isError, false, linked.text);
+    assert.equal((linked.data as { type: string }).type, "BLOCKS");
+
+    const got = await asMember.call("get_issue", { issue: b.key });
+    const links = (got.data as { links: LinksJson }).links;
+    assert.deepEqual(links.blockedBy.map((entry) => entry.key), [a.key]);
+
+    const found = await asMember.call("search_issues", { q: "E2E mcp link B" });
+    const summary = (found.data as { issues: Array<{ key: string; blocked: boolean }> }).issues.find(
+      (issue) => issue.key === b.key,
+    );
+    assert.equal(summary?.blocked, true);
+
+    await stepTo(member, b.id, "IN_PROGRESS", "IN_REVIEW");
+    const finish = await asMember.call("transition_issue", { issue: b.key, status: "DONE" });
+    assert.equal(finish.isError, true);
+    assert.equal(finish.text, `${b.key} is blocked by ${a.key} (To Do)`);
+
+    const unlinked = await asMember.call("unlink_issues", { issue: b.key, target: a.key });
+    assert.equal(unlinked.isError, false, unlinked.text);
+    assert.deepEqual(unlinked.data, { removed: 1 });
+
+    const again = await asMember.call("unlink_issues", { issue: b.key, target: a.key });
+    assert.equal(again.isError, true);
+    assert.equal(again.text, `${b.key} and ${a.key} aren't linked`);
+  });
+
+  it("gives the REST messages for bad links", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E mcp bad link");
+    const self = await asMember.call("link_issues", { issue: a.key, type: "BLOCKS", target: a.key });
+    assert.equal(self.text, "Validation failed: issue: An issue can't link to itself");
+    const unknown = await asMember.call("link_issues", {
+      issue: a.key,
+      type: "RELATES_TO",
+      target: "JIJI-999999",
+    });
+    assert.equal(unknown.text, "Validation failed: issue: Issue JIJI-999999 not found");
+  });
+
+  it("refuses a Viewer", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E mcp viewer link A");
+    const b = await newIssue(member, "E2E mcp viewer link B");
+    for (const [name, args] of [
+      ["link_issues", { issue: a.key, type: "BLOCKS", target: b.key }],
+      ["unlink_issues", { issue: a.key, target: b.key }],
+    ] as const) {
+      const result = await asViewer.call(name, args);
+      assert.equal(result.isError, true, name);
+      assert.equal(result.text, "Forbidden: Viewers can't edit issues", name);
+    }
+  });
+});
+
+describe("issue links page", () => {
+  const member = createClient();
+  const viewer = createClient();
+  let a: IssueRef;
+  let b: IssueRef;
+  let c: IssueRef;
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Links Page", "MEMBER");
+    await signInAs(viewer, "E2E Links Page Viewer", "VIEWER");
+    a = await newIssue(member, "E2E page blocker");
+    b = await newIssue(member, "E2E page blocked");
+    c = await newIssue(member, "E2E page related");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key });
+  });
+
+  async function pageHtml(client: Client, issue: IssueRef) {
+    const response = await client.request(
+      `/issues/${issue.id}?dashboard=${encodeURIComponent(testDashboardId)}`,
+    );
+    assert.equal(response.status, 200);
+    return response.text();
+  }
+
+  it("lets a Member see, add and remove links", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const html = await pageHtml(member, b);
+    assert.ok(html.includes("Is blocked by"), "the blocked-by group");
+    assert.ok(html.includes(a.key) && html.includes("E2E page blocker"), "the blocker");
+    assert.ok(html.includes('aria-label="Link type"'), "the add form");
+    assert.ok(html.includes(`aria-label="Remove link to ${a.key}"`), "a remove button");
+  });
+
+  it("shows a Viewer the links without the controls", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const html = await pageHtml(viewer, b);
+    assert.ok(html.includes("Is blocked by") && html.includes(a.key));
+    assert.ok(!html.includes('aria-label="Link type"'), "no add form");
+    assert.ok(!html.includes("Remove link to"), "no remove buttons");
+  });
+
+  it("shows outgoing and related links on the blocker", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const html = await pageHtml(member, a);
+    assert.ok(html.includes(">Blocks<"), "the blocks group");
+    assert.ok(html.includes(b.key), "the blocked issue");
+    assert.ok(html.includes("Relates to") && html.includes(c.key), "the related issue");
+  });
+});
+
+describe("blocked badge", () => {
+  const member = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Badge Watcher", "MEMBER");
+  });
+
+  it("marks a blocked issue on the board and the list until it's unblocked", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E badge blocker");
+    const b = await newIssue(member, "E2E badge blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    const scope = `dashboard=${encodeURIComponent(testDashboardId)}`;
+    const badge = `data-blocked="${b.key}"`;
+
+    for (const path of [`/board?${scope}`, `/?${scope}`]) {
+      const html = await (await member.request(path)).text();
+      assert.ok(html.includes(badge), `${path} shows the badge`);
+      assert.ok(!html.includes(`data-blocked="${a.key}"`), `${path}: the blocker isn't blocked`);
+    }
+
+    await stepTo(member, a.id, "IN_PROGRESS", "IN_REVIEW", "DONE");
+    for (const path of [`/board?${scope}`, `/?${scope}`]) {
+      const html = await (await member.request(path)).text();
+      assert.ok(!html.includes(badge), `${path} drops the badge`);
+    }
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {
@@ -1981,17 +2497,19 @@ describe("mcp write tools", () => {
     asAdmin = await mcp((await createToken(admin)).token);
   });
 
-  it("lists exactly the nine tools, with hints and no status on update_issue", async (t) => {
+  it("lists exactly the eleven tools, with hints and no status on update_issue", async (t) => {
     if (!canAuth()) return t.skip("no dev-login provider");
     const { tools } = await asMember.client.listTools();
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
       "create_issue",
       "delete_issue",
       "get_issue",
+      "link_issues",
       "list_dashboards",
       "list_users",
       "search_issues",
       "transition_issue",
+      "unlink_issues",
       "update_issue",
       "whoami",
     ]);
@@ -2000,6 +2518,7 @@ describe("mcp write tools", () => {
       assert.equal(byName[name]!.annotations?.readOnlyHint, true, name);
     }
     assert.equal(byName.delete_issue!.annotations?.destructiveHint, true);
+    assert.equal(byName.unlink_issues!.annotations?.destructiveHint, true);
     const updateProps = Object.keys(byName.update_issue!.inputSchema.properties ?? {});
     assert.ok(!updateProps.includes("status"), "update_issue has no status");
   });

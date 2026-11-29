@@ -4,11 +4,12 @@ import { AssigneeChip } from "@/components/Avatar";
 import { AssigneeSelect } from "@/components/AssigneeSelect";
 import { DeleteIssueButton } from "@/components/DeleteIssueButton";
 import { EditIssueSection } from "@/components/EditIssueSection";
+import { IssueLinks } from "@/components/IssueLinks";
 import { PriorityLabel } from "@/components/Priority";
 import { StatusSelect } from "@/components/StatusSelect";
 import { describeDue, formatDate } from "@/lib/dates";
 import { type Actor, can } from "@/lib/permissions";
-import type { DashboardDTO, IssueDTO, UserDTO } from "@/lib/types";
+import type { DashboardDTO, IssueWithLinksDTO, UserDTO } from "@/lib/types";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -30,7 +31,7 @@ export function IssueDetail({
   actor,
   titleId,
 }: {
-  issue: IssueDTO;
+  issue: IssueWithLinksDTO;
   users: UserDTO[];
   dashboards: DashboardDTO[];
   /** The signed-in user; controls they may not use are hidden or disabled. */
@@ -64,6 +65,8 @@ export function IssueDetail({
               <p className="text-sm italic text-slate-400">No description.</p>
             )}
           </section>
+
+          <IssueLinks issueId={issue.id} links={issue.links} canEdit={canEdit} />
 
           {canEdit ? (
             <section className="rounded-lg border border-slate-200 bg-white p-5">

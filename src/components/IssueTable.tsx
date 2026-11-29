@@ -3,6 +3,7 @@ import Link from "next/link";
 import { describeDue } from "@/lib/dates";
 import type { IssueDTO } from "@/lib/types";
 
+import { BlockedBadge } from "@/components/BlockedBadge";
 import { AssigneeChip } from "@/components/Avatar";
 import { PriorityGlyph } from "@/components/Priority";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -40,6 +41,11 @@ export function IssueTable({ issues }: { issues: IssueDTO[] }) {
               <tr key={issue.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50">
                 <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-slate-500">
                   {issue.key}
+                  {issue.blocked ? (
+                    <span className="ml-1.5 font-sans">
+                      <BlockedBadge issueKey={issue.key} />
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-3 py-2">
                   <Link

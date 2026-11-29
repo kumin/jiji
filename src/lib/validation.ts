@@ -122,3 +122,15 @@ export const apiTokenCreateSchema = z.object({
     )
     .default(30),
 });
+
+/**
+ * POST /api/issues/{id}/links body. `BLOCKED_BY` is only an input shape: it is
+ * stored as BLOCKS with the two issues swapped. `issue` is a key (JIJI-7) or id.
+ */
+export const issueLinkCreateSchema = z.object({
+  type: z.enum(
+    ["BLOCKS", "BLOCKED_BY", "RELATES_TO"],
+    "Type must be BLOCKS, BLOCKED_BY or RELATES_TO",
+  ),
+  issue: z.string("Issue is required").trim().min(1, "Issue is required"),
+});

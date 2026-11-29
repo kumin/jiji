@@ -28,6 +28,8 @@ export type IssueDTO = {
   assignee: UserDTO | null;
   reporter: UserDTO | null;
   dashboard: { id: string; name: string };
+  /** At least one issue blocking this one isn't DONE, so it can't be finished yet. */
+  blocked: boolean;
 };
 
 export type DashboardDTO = {
@@ -48,3 +50,32 @@ export type ApiTokenDTO = {
   lastUsedAt: string | null;
   expiresAt: string;
 };
+
+/** The other issue in a link, as much as a link list needs to show. */
+export type LinkedIssueDTO = {
+  id: string;
+  key: string;
+  title: string;
+  status: IssueStatus;
+};
+
+/** A stored link. For BLOCKS the source blocks the target. */
+export type IssueLinkDTO = {
+  id: string;
+  type: "BLOCKS" | "RELATES_TO";
+  source: LinkedIssueDTO;
+  target: LinkedIssueDTO;
+};
+
+/** One entry in an issue's link list: the other issue, plus the link to remove. */
+export type LinkedIssueEntry = LinkedIssueDTO & { linkId: string };
+
+/** An issue's links, grouped the way the UI shows them. */
+export type IssueLinksDTO = {
+  blocks: LinkedIssueEntry[];
+  blockedBy: LinkedIssueEntry[];
+  relatesTo: LinkedIssueEntry[];
+};
+
+/** An issue with its links, for the detail page, the popup and GET /api/issues/{id}. */
+export type IssueWithLinksDTO = IssueDTO & { links: IssueLinksDTO };
