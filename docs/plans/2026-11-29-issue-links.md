@@ -285,3 +285,7 @@ Notes for whoever runs this plan:
 | 10 | 9, 10 |
 | 11 | 8 |
 | 12 | 12 |
+
+## Verify-work fixes
+- **Loop detection no longer reads every BLOCKS link.** `searchBlocksPath` walks outward from the target, loading one level of links per query (`sourceId IN (...)`, using the unique index that starts with `sourceId`). It only touches issues it can reach. It replaces `findBlocksPath`, and its unit tests check that it never loads unrelated issues.
+- **The blocked check and the status update are left as two steps, on purpose.** If a new blocker races a move to Done, the outcome is the same as "finished first, then linked", which the spec allows (an issue that's already Done stays Done). Every interleaving matches some valid order, so a transaction would add nothing.
