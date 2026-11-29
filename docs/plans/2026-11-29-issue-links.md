@@ -263,9 +263,10 @@ Notes for whoever runs this plan:
 - [x] Done
 
 ## Task 12: Final check
-- [ ] With the dev server running, `npm run check` passes with everything green and 0 skipped.
-- [ ] Stop the server, `rm -rf .next`, then run `npm run build`, which passes.
-- [ ] On a scratch database (`jiji_scratch_links`, dropped afterwards), `migrate deploy` and then `db seed` apply cleanly.
+- [x] With the dev server running, `npm run check` passes with everything green and 0 skipped.
+- [x] Stop the server, `rm -rf .next`, then run `npm run build`, which passes.
+- [x] On a scratch database (`jiji_scratch_links`, dropped afterwards), `migrate deploy` and then `db seed` apply cleanly.
+- Result: 241 tests pass, 0 fail, 0 skipped. The build passes; its one warning (jose in the edge middleware) is also on `main`. On a scratch DB, `migrate deploy` + `db seed` apply cleanly, with 12 issues and no links.
 - Covers: AC 1, 12
 
 ## Acceptance criteria coverage
