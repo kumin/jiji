@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { blockedMessage, findBlocksPath, loopMessage, normalizeLink } from "@/lib/issue-links";
+import {
+  blockedMessage,
+  loopMessage,
+  normalizeLink,
+  searchBlocksPath,
+} from "@/lib/issue-links";
 
 describe("normalizeLink", () => {
   it("keeps BLOCKS and RELATES_TO in the order given", () => {
@@ -26,41 +31,41 @@ describe("normalizeLink", () => {
   });
 });
 
-describe("findBlocksPath", () => {
-  const edges = (pairs: Array<[string, string]>) => {
-    const map = new Map<string, string[]>();
-    for (const [from, to] of pairs) map.set(from, [...(map.get(from) ?? []), to]);
-    return map;
-  };
+describe("searchBlocksPath", () => {
+  /** A loader over a fixed edge list that records which issues it was asked about. */
+  function loader(pairs: Array<[string, string]>) {
+    const asked: string[][] = [];
+    const load = async (sources: string[]) => {
+      asked.push([...sources].sort());
+      return pairs
+        .filter(([from]) => sources.includes(from))
+        .map(([sourceId, targetId]) => ({ sourceId, targetId }));
+    };
+    return { load, asked };
+  }
 
-  it("finds a direct edge", () => {
-    assert.deepEqual(findBlocksPath(edges([["a", "b"]]), "a", "b"), ["a", "b"]);
+  it("finds a chain, loading one level at a time", async () => {
+    const { load, asked } = loader([
+      ["a", "b"],
+      ["b", "c"],
+      ["x", "y"],
+    ]);
+    assert.deepEqual(await searchBlocksPath(load, "a", "c"), ["a", "b", "c"]);
+    assert.deepEqual(asked, [["a"], ["b"]], "never loads unrelated issues like x");
   });
 
-  it("finds a chain in order", () => {
-    assert.deepEqual(
-      findBlocksPath(
-        edges([
-          ["a", "b"],
-          ["b", "c"],
-        ]),
-        "a",
-        "c",
-      ),
-      ["a", "b", "c"],
-    );
-  });
-
-  it("only follows edges forwards", () => {
-    assert.equal(findBlocksPath(edges([["b", "a"]]), "a", "b"), null);
-  });
-
-  it("stops on a graph that already loops", () => {
-    const loop = edges([
+  it("returns null when the target is unreachable, and stops on loops", async () => {
+    const { load } = loader([
       ["a", "b"],
       ["b", "a"],
+      ["c", "a"],
     ]);
-    assert.equal(findBlocksPath(loop, "a", "z"), null);
+    assert.equal(await searchBlocksPath(load, "a", "c"), null);
+  });
+
+  it("finds a direct edge", async () => {
+    const { load } = loader([["a", "b"]]);
+    assert.deepEqual(await searchBlocksPath(load, "a", "b"), ["a", "b"]);
   });
 });
 

@@ -28,31 +28,32 @@ export function normalizeLink(
 }
 
 /**
- * The chain of BLOCKS edges from `from` to `to` (both ends included), or null
- * when there is none. `edges` maps each blocker to the issues it blocks.
- * Breadth-first, so the shortest chain is reported; the visited set stops it
- * from looping on a graph that is already cyclic.
+ * The chain of BLOCKS links from `from` to `to` (both ends included), or null
+ * when there is none. Breadth-first, so the shortest chain is reported, and it
+ * only loads the links of issues it actually reaches, one level per call to
+ * `loadEdges` (which returns the BLOCKS links whose source is in `sources`).
+ * The visited set stops it from looping on a graph that is already cyclic.
  */
-export function findBlocksPath(
-  edges: Map<string, string[]>,
+export async function searchBlocksPath(
+  loadEdges: (sources: string[]) => Promise<Array<{ sourceId: string; targetId: string }>>,
   from: string,
   to: string,
-): string[] | null {
+): Promise<string[] | null> {
   const parent = new Map<string, string | null>([[from, null]]);
-  const queue = [from];
-  while (queue.length > 0) {
-    const node = queue.shift()!;
-    if (node === to) {
-      const path = [node];
-      for (let step = parent.get(node); step != null; step = parent.get(step)) path.unshift(step);
-      return path;
-    }
-    for (const next of edges.get(node) ?? []) {
-      if (!parent.has(next)) {
-        parent.set(next, node);
-        queue.push(next);
+  let frontier = [from];
+  while (frontier.length > 0) {
+    const next: string[] = [];
+    for (const edge of await loadEdges(frontier)) {
+      if (parent.has(edge.targetId)) continue;
+      parent.set(edge.targetId, edge.sourceId);
+      if (edge.targetId === to) {
+        const path = [to];
+        for (let step = parent.get(to); step != null; step = parent.get(step)) path.unshift(step);
+        return path;
       }
+      next.push(edge.targetId);
     }
+    frontier = next;
   }
   return null;
 }
@@ -155,16 +156,16 @@ export async function addLink(
         }
 
         if (link.type === "BLOCKS") {
-          const all = await tx.issueLink.findMany({
-            where: { type: "BLOCKS" },
-            select: { sourceId: true, targetId: true },
-          });
-          const edges = new Map<string, string[]>();
-          for (const edge of all) {
-            edges.set(edge.sourceId, [...(edges.get(edge.sourceId) ?? []), edge.targetId]);
-          }
           // Adding source → target closes a loop if target already reaches source.
-          const path = findBlocksPath(edges, link.targetId, link.sourceId);
+          const path = await searchBlocksPath(
+            (sources) =>
+              tx.issueLink.findMany({
+                where: { type: "BLOCKS", sourceId: { in: sources } },
+                select: { sourceId: true, targetId: true },
+              }),
+            link.targetId,
+            link.sourceId,
+          );
           if (path) {
             const issues = await tx.issue.findMany({
               where: { id: { in: path } },
