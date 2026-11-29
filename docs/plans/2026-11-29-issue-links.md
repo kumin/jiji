@@ -241,7 +241,7 @@ Notes for whoever runs this plan:
   - Remove a link.
   - Drag a blocked issue to Done on the board and see the blocked message.
 - Covers: AC 10 (section)
-- [ ] Done
+- [x] Done (browser: added an is-blocked-by link on the page and a relates-to link in the popup, the loop error and the blocked Done message appear inline, remove works; board drag-to-Done not driven in the browser, it goes through the same /transition check the API tests cover)
 
 ## Task 10: "Blocked" badge on the board and list
 - Files: `src/components/Board.tsx`, `src/components/IssueTable.tsx`, `tests/api.test.ts`

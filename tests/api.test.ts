@@ -2356,6 +2356,58 @@ describe("mcp issue links", () => {
   });
 });
 
+describe("issue links page", () => {
+  const member = createClient();
+  const viewer = createClient();
+  let a: IssueRef;
+  let b: IssueRef;
+  let c: IssueRef;
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Links Page", "MEMBER");
+    await signInAs(viewer, "E2E Links Page Viewer", "VIEWER");
+    a = await newIssue(member, "E2E page blocker");
+    b = await newIssue(member, "E2E page blocked");
+    c = await newIssue(member, "E2E page related");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key });
+  });
+
+  async function pageHtml(client: Client, issue: IssueRef) {
+    const response = await client.request(
+      `/issues/${issue.id}?dashboard=${encodeURIComponent(testDashboardId)}`,
+    );
+    assert.equal(response.status, 200);
+    return response.text();
+  }
+
+  it("lets a Member see, add and remove links", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const html = await pageHtml(member, b);
+    assert.ok(html.includes("Is blocked by"), "the blocked-by group");
+    assert.ok(html.includes(a.key) && html.includes("E2E page blocker"), "the blocker");
+    assert.ok(html.includes('aria-label="Link type"'), "the add form");
+    assert.ok(html.includes(`aria-label="Remove link to ${a.key}"`), "a remove button");
+  });
+
+  it("shows a Viewer the links without the controls", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const html = await pageHtml(viewer, b);
+    assert.ok(html.includes("Is blocked by") && html.includes(a.key));
+    assert.ok(!html.includes('aria-label="Link type"'), "no add form");
+    assert.ok(!html.includes("Remove link to"), "no remove buttons");
+  });
+
+  it("shows outgoing and related links on the blocker", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const html = await pageHtml(member, a);
+    assert.ok(html.includes(">Blocks<"), "the blocks group");
+    assert.ok(html.includes(b.key), "the blocked issue");
+    assert.ok(html.includes("Relates to") && html.includes(c.key), "the related issue");
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {
