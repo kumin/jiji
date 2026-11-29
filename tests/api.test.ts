@@ -1803,6 +1803,7 @@ describe("mcp read tools", () => {
     assert.equal(limited.total, 3);
     assert.deepEqual(Object.keys(limited.issues[0]!).sort(), [
       "assignee",
+      "blocked",
       "dashboard",
       "dueDate",
       "id",
@@ -2276,6 +2277,85 @@ describe("issue links: blocking", () => {
   });
 });
 
+describe("mcp issue links", () => {
+  const member = createClient();
+  const viewer = createClient();
+  let asMember: Awaited<ReturnType<typeof mcp>>;
+  let asViewer: Awaited<ReturnType<typeof mcp>>;
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E MCP Linker", "MEMBER");
+    await signInAs(viewer, "E2E MCP Link Viewer", "VIEWER");
+    asMember = await mcp((await createToken(member)).token);
+    asViewer = await mcp((await createToken(viewer)).token);
+  });
+
+  it("links, shows, enforces and unlinks", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E mcp link A");
+    const b = await newIssue(member, "E2E mcp link B");
+
+    const linked = await asMember.call("link_issues", {
+      issue: a.key,
+      type: "BLOCKS",
+      target: b.key,
+    });
+    assert.equal(linked.isError, false, linked.text);
+    assert.equal((linked.data as { type: string }).type, "BLOCKS");
+
+    const got = await asMember.call("get_issue", { issue: b.key });
+    const links = (got.data as { links: LinksJson }).links;
+    assert.deepEqual(links.blockedBy.map((entry) => entry.key), [a.key]);
+
+    const found = await asMember.call("search_issues", { q: "E2E mcp link B" });
+    const summary = (found.data as { issues: Array<{ key: string; blocked: boolean }> }).issues.find(
+      (issue) => issue.key === b.key,
+    );
+    assert.equal(summary?.blocked, true);
+
+    await stepTo(member, b.id, "IN_PROGRESS", "IN_REVIEW");
+    const finish = await asMember.call("transition_issue", { issue: b.key, status: "DONE" });
+    assert.equal(finish.isError, true);
+    assert.equal(finish.text, `${b.key} is blocked by ${a.key} (To Do)`);
+
+    const unlinked = await asMember.call("unlink_issues", { issue: b.key, target: a.key });
+    assert.equal(unlinked.isError, false, unlinked.text);
+    assert.deepEqual(unlinked.data, { removed: 1 });
+
+    const again = await asMember.call("unlink_issues", { issue: b.key, target: a.key });
+    assert.equal(again.isError, true);
+    assert.equal(again.text, `${b.key} and ${a.key} aren't linked`);
+  });
+
+  it("gives the REST messages for bad links", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E mcp bad link");
+    const self = await asMember.call("link_issues", { issue: a.key, type: "BLOCKS", target: a.key });
+    assert.equal(self.text, "Validation failed: issue: An issue can't link to itself");
+    const unknown = await asMember.call("link_issues", {
+      issue: a.key,
+      type: "RELATES_TO",
+      target: "JIJI-999999",
+    });
+    assert.equal(unknown.text, "Validation failed: issue: Issue JIJI-999999 not found");
+  });
+
+  it("refuses a Viewer", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E mcp viewer link A");
+    const b = await newIssue(member, "E2E mcp viewer link B");
+    for (const [name, args] of [
+      ["link_issues", { issue: a.key, type: "BLOCKS", target: b.key }],
+      ["unlink_issues", { issue: a.key, target: b.key }],
+    ] as const) {
+      const result = await asViewer.call(name, args);
+      assert.equal(result.isError, true, name);
+      assert.equal(result.text, "Forbidden: Viewers can't edit issues", name);
+    }
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {
@@ -2335,17 +2415,19 @@ describe("mcp write tools", () => {
     asAdmin = await mcp((await createToken(admin)).token);
   });
 
-  it("lists exactly the nine tools, with hints and no status on update_issue", async (t) => {
+  it("lists exactly the eleven tools, with hints and no status on update_issue", async (t) => {
     if (!canAuth()) return t.skip("no dev-login provider");
     const { tools } = await asMember.client.listTools();
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
       "create_issue",
       "delete_issue",
       "get_issue",
+      "link_issues",
       "list_dashboards",
       "list_users",
       "search_issues",
       "transition_issue",
+      "unlink_issues",
       "update_issue",
       "whoami",
     ]);
@@ -2354,6 +2436,7 @@ describe("mcp write tools", () => {
       assert.equal(byName[name]!.annotations?.readOnlyHint, true, name);
     }
     assert.equal(byName.delete_issue!.annotations?.destructiveHint, true);
+    assert.equal(byName.unlink_issues!.annotations?.destructiveHint, true);
     const updateProps = Object.keys(byName.update_issue!.inputSchema.properties ?? {});
     assert.ok(!updateProps.includes("status"), "update_issue has no status");
   });
