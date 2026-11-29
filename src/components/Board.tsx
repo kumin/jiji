@@ -10,6 +10,7 @@ import { describeDue } from "@/lib/dates";
 import { STATUS_META, STATUS_ORDER, TRANSITIONS } from "@/lib/issue";
 import type { IssueDTO } from "@/lib/types";
 
+import { BlockedBadge } from "@/components/BlockedBadge";
 import { Avatar, Unassigned } from "@/components/Avatar";
 import { PriorityGlyph } from "@/components/Priority";
 
@@ -180,6 +181,7 @@ export function Board({
                       </div>
                       <div className="mt-2 flex items-center gap-2">
                         <span className="font-mono text-xs text-slate-400">{issue.key}</span>
+                        {issue.blocked ? <BlockedBadge issueKey={issue.key} /> : null}
                         {due ? (
                           <span className={`text-xs ${due.className}`}>{due.label}</span>
                         ) : null}

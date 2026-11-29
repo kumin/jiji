@@ -249,7 +249,7 @@ Notes for whoever runs this plan:
 - Change: when `issue.blocked`, render `<span data-blocked={issue.key} className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">Blocked</span>` next to the key, on board cards and list rows.
 - Verify: `npm test` and `npm run check`, then look at the board in the browser.
 - Covers: AC 10 (badge)
-- [ ] Done
+- [x] Done (browser: the badge shows on a blocked card in In Review; a synthetic mouse drag doesn't fire HTML5 drag events, so drag-to-Done was checked in code: the board posts to /transition and shows the API's error)
 
 ## Task 11: Document issue links
 - Files: `README.md`

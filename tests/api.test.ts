@@ -2408,6 +2408,36 @@ describe("issue links page", () => {
   });
 });
 
+describe("blocked badge", () => {
+  const member = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Badge Watcher", "MEMBER");
+  });
+
+  it("marks a blocked issue on the board and the list until it's unblocked", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E badge blocker");
+    const b = await newIssue(member, "E2E badge blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    const scope = `dashboard=${encodeURIComponent(testDashboardId)}`;
+    const badge = `data-blocked="${b.key}"`;
+
+    for (const path of [`/board?${scope}`, `/?${scope}`]) {
+      const html = await (await member.request(path)).text();
+      assert.ok(html.includes(badge), `${path} shows the badge`);
+      assert.ok(!html.includes(`data-blocked="${a.key}"`), `${path}: the blocker isn't blocked`);
+    }
+
+    await stepTo(member, a.id, "IN_PROGRESS", "IN_REVIEW", "DONE");
+    for (const path of [`/board?${scope}`, `/?${scope}`]) {
+      const html = await (await member.request(path)).text();
+      assert.ok(!html.includes(badge), `${path} drops the badge`);
+    }
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {
