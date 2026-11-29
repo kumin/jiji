@@ -8,6 +8,12 @@ export const ISSUE_INCLUDE = {
   assignee: true,
   reporter: true,
   dashboard: { select: { id: true, name: true } },
+  // Only the links that make this issue blocked: BLOCKS from an issue that
+  // isn't DONE. Prisma batches this into one query for a whole list.
+  incomingLinks: {
+    where: { type: "BLOCKS", source: { status: { not: "DONE" } } },
+    select: { id: true },
+  },
 } satisfies Prisma.IssueInclude;
 
 export type IssueWithRelations = Prisma.IssueGetPayload<{ include: typeof ISSUE_INCLUDE }>;
@@ -54,5 +60,6 @@ export function toIssueDTO(issue: IssueWithRelations): IssueDTO {
     assignee: toUserDTO(issue.assignee),
     reporter: toUserDTO(issue.reporter),
     dashboard: { id: issue.dashboard.id, name: issue.dashboard.name },
+    blocked: issue.incomingLinks.length > 0,
   };
 }

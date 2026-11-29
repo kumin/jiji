@@ -1,21 +1,20 @@
 import { NextResponse } from "next/server";
 
 import { deleteIssue, errorResponse, updateIssue } from "@/lib/issue-actions";
-import { ISSUE_INCLUDE, toIssueDTO } from "@/lib/issue-service";
-import { prisma } from "@/lib/prisma";
+import { getIssue } from "@/lib/queries";
 import { currentUser, UNAUTHORIZED_RESPONSE } from "@/lib/require-user";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const issue = await prisma.issue.findUnique({ where: { id }, include: ISSUE_INCLUDE });
+  const issue = await getIssue(id);
 
   if (!issue) {
     return NextResponse.json({ error: "Issue not found" }, { status: 404 });
   }
 
-  return NextResponse.json({ issue: toIssueDTO(issue) });
+  return NextResponse.json({ issue });
 }
 
 export async function PATCH(request: Request, { params }: RouteContext) {

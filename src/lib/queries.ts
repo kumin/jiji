@@ -7,7 +7,8 @@ import { DASHBOARD_INCLUDE, sortByName, toDashboardDTO } from "@/lib/dashboard-s
 import { ISSUE_INCLUDE, toIssueDTO, toUserDTO } from "@/lib/issue-service";
 import { prisma } from "@/lib/prisma";
 import { STATUS_ORDER } from "@/lib/issue";
-import type { DashboardDTO, IssueDTO, UserDTO } from "@/lib/types";
+import { getIssueLinks } from "@/lib/issue-links";
+import type { DashboardDTO, IssueDTO, IssueWithLinksDTO, UserDTO } from "@/lib/types";
 
 export async function listIssues(
   where: Prisma.IssueWhereInput = {},
@@ -21,9 +22,11 @@ export async function listIssues(
   return issues.map(toIssueDTO);
 }
 
-export async function getIssue(id: string): Promise<IssueDTO | null> {
+/** One issue with its links, for the detail page, the popup and the REST API. */
+export async function getIssue(id: string): Promise<IssueWithLinksDTO | null> {
   const issue = await prisma.issue.findUnique({ where: { id }, include: ISSUE_INCLUDE });
-  return issue ? toIssueDTO(issue) : null;
+  if (!issue) return null;
+  return { ...toIssueDTO(issue), links: await getIssueLinks(issue.id) };
 }
 
 export async function listUsers(): Promise<UserDTO[]> {
