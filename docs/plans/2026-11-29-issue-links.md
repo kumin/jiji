@@ -46,7 +46,7 @@ Notes for whoever runs this plan:
 - Change: `issueLinkCreateSchema = z.object({ type: z.enum(["BLOCKS","BLOCKED_BY","RELATES_TO"], "<message>"), issue: z.string("Issue is required").trim().min(1, "Issue is required") })`.
 - Verify: `npm test`.
 - Covers: AC 3 (type and missing target)
-- [ ] Done
+- [x] Done
 
 ## Task 3: Pure link helpers
 - Files: `src/lib/issue-links.ts` (new), `tests/issue-links.test.ts` (new)

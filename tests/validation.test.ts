@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { IssuePriority, IssueStatus } from "@/generated/prisma/enums";
 import {
+  issueLinkCreateSchema,
   apiTokenCreateSchema,
   dashboardCreateSchema,
   dashboardPatchSchema,
@@ -269,5 +270,36 @@ describe("apiTokenCreateSchema", () => {
       assert.ok(fieldErrors(result.error!).name, String(name));
     }
     assert.equal(apiTokenCreateSchema.safeParse({ name: "a".repeat(80) }).success, true);
+  });
+});
+
+describe("issueLinkCreateSchema", () => {
+  it("accepts each link type and trims the issue", () => {
+    for (const type of ["BLOCKS", "BLOCKED_BY", "RELATES_TO"]) {
+      assert.deepEqual(issueLinkCreateSchema.parse({ type, issue: " JIJI-7 " }), {
+        type,
+        issue: "JIJI-7",
+      });
+    }
+  });
+
+  it("rejects any other type", () => {
+    for (const type of ["DUPLICATES", null, undefined]) {
+      const result = issueLinkCreateSchema.safeParse({ type, issue: "JIJI-7" });
+      assert.equal(result.success, false, String(type));
+      assert.equal(
+        fieldErrors(result.error!).type,
+        "Type must be BLOCKS, BLOCKED_BY or RELATES_TO",
+        String(type),
+      );
+    }
+  });
+
+  it("requires an issue", () => {
+    for (const issue of ["", "  ", undefined]) {
+      const result = issueLinkCreateSchema.safeParse({ type: "BLOCKS", issue });
+      assert.equal(result.success, false, String(issue));
+      assert.equal(fieldErrors(result.error!).issue, "Issue is required", String(issue));
+    }
   });
 });
