@@ -71,7 +71,7 @@ Notes for whoever runs this plan:
 - Change: implement the four functions. `findBlocksPath` is a breadth-first search with a visited set and parent pointers.
 - Verify: `npm test`.
 - Covers: AC 4 (loop logic and messages), AC 7 (message)
-- [ ] Done
+- [x] Done
 
 ## Task 4: Create links (`POST /api/issues/{id}/links`)
 - Files:
