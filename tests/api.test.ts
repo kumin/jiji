@@ -2200,6 +2200,82 @@ describe("issue links: reading", () => {
   });
 });
 
+describe("issue links: blocking", () => {
+  const member = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Blocked Worker", "MEMBER");
+  });
+
+  async function statusOf(id: string) {
+    return (await (await member.request(`/api/issues/${id}`)).json()).issue.status as string;
+  }
+
+  it("won't finish an issue while its blocker is open", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E gate blocker");
+    const b = await newIssue(member, "E2E gate blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    await stepTo(member, a.id, "IN_PROGRESS", "IN_REVIEW");
+    await stepTo(member, b.id, "IN_PROGRESS", "IN_REVIEW");
+
+    const viaTransition = await member.request(`/api/issues/${b.id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(viaTransition.status, 409);
+    assert.deepEqual(await viaTransition.json(), {
+      error: `${b.key} is blocked by ${a.key} (In Review)`,
+      blockedBy: [a.key],
+    });
+
+    const viaPatch = await member.request(`/api/issues/${b.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(viaPatch.status, 409);
+    assert.equal((await viaPatch.json()).error, `${b.key} is blocked by ${a.key} (In Review)`);
+    assert.equal(await statusOf(b.id), "IN_REVIEW");
+
+    await stepTo(member, a.id, "DONE");
+    await stepTo(member, b.id, "DONE");
+    assert.equal(await statusOf(b.id), "DONE");
+  });
+
+  it("names every open blocker", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E two blockers A");
+    const c = await newIssue(member, "E2E two blockers C");
+    const b = await newIssue(member, "E2E two blockers B");
+    await linkIssue(member, b.id, { type: "BLOCKED_BY", issue: a.key });
+    await linkIssue(member, b.id, { type: "BLOCKED_BY", issue: c.key });
+    await stepTo(member, b.id, "IN_PROGRESS", "IN_REVIEW");
+    const response = await member.request(`/api/issues/${b.id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal(
+      (await response.json()).error,
+      `${b.key} is blocked by ${a.key} (To Do) and ${c.key} (To Do)`,
+    );
+  });
+
+  it("still reports an illegal jump as a workflow error first", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E jump blocker");
+    const b = await newIssue(member, "E2E jump blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    const response = await member.request(`/api/issues/${b.id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, /cannot move straight to/);
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {

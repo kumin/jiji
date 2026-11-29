@@ -187,7 +187,7 @@ Notes for whoever runs this plan:
   - **`formatActionError`:** the 409 already formats as `error`, since there's no `allowed`. Check that MCP shows the plain message.
 - Verify: `npm test`, then `npm run check`.
 - Covers: AC 7 (REST)
-- [ ] Done
+- [x] Done
 
 ## Task 8: MCP link tools
 - Files: `src/lib/mcp/server.ts`, `src/lib/issue-links.ts`, `tests/api.test.ts`

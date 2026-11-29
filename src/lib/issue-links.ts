@@ -255,3 +255,31 @@ export async function getIssueLinks(issueId: string): Promise<IssueLinksDTO> {
   links.relatesTo.sort(byNumber);
   return links;
 }
+
+/** The issues blocking `issueId` that aren't DONE yet, as keys with their status. */
+export async function openBlockers(
+  issueId: string,
+): Promise<Array<{ key: string; status: IssueStatus }>> {
+  const links = await prisma.issueLink.findMany({
+    where: { type: "BLOCKS", targetId: issueId, source: { status: { not: "DONE" } } },
+    select: { source: { select: { number: true, status: true } } },
+    orderBy: { source: { number: "asc" } },
+  });
+  return links.map((link) => ({ key: issueKey(link.source.number), status: link.source.status }));
+}
+
+/**
+ * The refusal for moving `issue` to DONE while something still blocks it, or
+ * null when it may finish. Only moves *into* DONE are checked.
+ */
+export async function blockedRefusal(issue: {
+  id: string;
+  number: number;
+}): Promise<ActionError | null> {
+  const blockers = await openBlockers(issue.id);
+  if (blockers.length === 0) return null;
+  return fail(409, {
+    error: blockedMessage(issueKey(issue.number), blockers),
+    blockedBy: blockers.map((blocker) => blocker.key),
+  });
+}
