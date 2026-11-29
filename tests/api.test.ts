@@ -2055,6 +2055,70 @@ describe("issue links: create", () => {
   });
 });
 
+describe("issue links: remove", () => {
+  const member = createClient();
+  const viewer = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Unlinker", "MEMBER");
+    await signInAs(viewer, "E2E Unlink Viewer", "VIEWER");
+  });
+
+  async function linkBetween(a: IssueRef, b: IssueRef) {
+    const response = await linkIssue(member, a.id, { type: "RELATES_TO", issue: b.key });
+    assert.equal(response.status, 201);
+    return (await response.json()).link.id as string;
+  }
+
+  function unlink(client: Client, issueId: string, linkId: string) {
+    return client.request(`/api/issues/${issueId}/links/${linkId}`, { method: "DELETE" });
+  }
+
+  it("removes a link from either end", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E unlink A");
+    const b = await newIssue(member, "E2E unlink B");
+    const fromA = await linkBetween(a, b);
+    assert.equal((await unlink(member, a.id, fromA)).status, 204);
+    assert.equal(await linkCount(a.id, b.id), 0);
+
+    const fromB = await linkBetween(a, b);
+    assert.equal((await unlink(member, b.id, fromB)).status, 204);
+    assert.equal(await linkCount(a.id, b.id), 0);
+  });
+
+  it("only removes a link through an issue it involves", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E unlink scope A");
+    const b = await newIssue(member, "E2E unlink scope B");
+    const c = await newIssue(member, "E2E unlink scope C");
+    const linkId = await linkBetween(a, b);
+
+    const wrongIssue = await unlink(member, c.id, linkId);
+    assert.equal(wrongIssue.status, 404);
+    assert.equal((await wrongIssue.json()).error, "Link not found");
+    assert.equal(await linkCount(a.id, b.id), 1);
+
+    assert.equal((await unlink(member, a.id, "does-not-exist")).status, 404);
+  });
+
+  it("refuses Viewers and anonymous callers", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E unlink perms A");
+    const b = await newIssue(member, "E2E unlink perms B");
+    const linkId = await linkBetween(a, b);
+    const refused = await unlink(viewer, a.id, linkId);
+    assert.equal(refused.status, 403);
+    const anonymous = await fetch(`${BASE}/api/issues/${a.id}/links/${linkId}`, {
+      method: "DELETE",
+      redirect: "manual",
+    });
+    assert.equal(anonymous.status, 401);
+    assert.equal(await linkCount(a.id, b.id), 1);
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {

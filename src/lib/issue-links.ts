@@ -206,3 +206,19 @@ export async function addLink(
     throw error;
   }
 }
+
+/** Remove a link, through either of the two issues it connects. */
+export async function removeLink(
+  actor: Actor,
+  issueId: string,
+  linkId: string,
+): Promise<ActionResult<null>> {
+  const reason = denyReason(actor, "issue:edit");
+  if (reason) return fail(403, { error: "Forbidden", reason });
+
+  const { count } = await prisma.issueLink.deleteMany({
+    where: { id: linkId, OR: [{ sourceId: issueId }, { targetId: issueId }] },
+  });
+  if (count === 0) return fail(404, { error: "Link not found" });
+  return { ok: true, value: null };
+}
