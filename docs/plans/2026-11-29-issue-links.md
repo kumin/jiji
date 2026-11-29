@@ -16,9 +16,10 @@ Notes for whoever runs this plan:
 - **Errors:** shared actions return `ActionResult` (`src/lib/issue-actions.ts`). REST turns a failure into a response with `errorResponse`, and MCP turns it into a message with `formatActionError`.
 
 ## Task 0: Baseline
-- [ ] Create the branch: `git checkout -b feat/issue-links`.
-- [ ] Commit the approved spec and this plan (`docs: spec and plan for issue links`).
-- [ ] Start the dev server and run `npm run check`. Expect 205 passing and 0 skipped.
+- [x] Create the branch: `git checkout -b feat/issue-links`.
+- [x] Commit the approved spec and this plan (`docs: spec and plan for issue links`).
+- [x] Start the dev server and run `npm run check`. Expect 205 passing and 0 skipped.
+- Result: 205 pass, 0 fail, 0 skipped.
 
 ## Task 1: Add the IssueLink model
 - Files:
