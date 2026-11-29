@@ -5,7 +5,7 @@ import type { ActionError, ActionResult } from "@/lib/issue-actions";
 import { type Actor, denyReason } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { isWriteConflict } from "@/lib/prisma-errors";
-import type { IssueLinkDTO, LinkedIssueDTO } from "@/lib/types";
+import type { IssueLinkDTO, IssueLinksDTO, LinkedIssueDTO, LinkedIssueEntry } from "@/lib/types";
 import { fieldErrors, issueLinkCreateSchema } from "@/lib/validation";
 
 /**
@@ -221,4 +221,37 @@ export async function removeLink(
   });
   if (count === 0) return fail(404, { error: "Link not found" });
   return { ok: true, value: null };
+}
+
+/** Every link on an issue, grouped into blocks / blocked by / relates to, by key. */
+export async function getIssueLinks(issueId: string): Promise<IssueLinksDTO> {
+  const select = {
+    id: true,
+    type: true,
+    source: { select: LINKED_ISSUE_SELECT },
+    target: { select: LINKED_ISSUE_SELECT },
+  } as const;
+  const [outgoing, incoming] = await Promise.all([
+    prisma.issueLink.findMany({ where: { sourceId: issueId }, select }),
+    prisma.issueLink.findMany({ where: { targetId: issueId }, select }),
+  ]);
+
+  const entry = (linkId: string, issue: LinkedIssueRow): LinkedIssueEntry => ({
+    linkId,
+    ...toLinkedIssueDTO(issue),
+  });
+  const byNumber = (a: LinkedIssueEntry, b: LinkedIssueEntry) =>
+    Number(a.key.split("-")[1]) - Number(b.key.split("-")[1]);
+
+  const links: IssueLinksDTO = { blocks: [], blockedBy: [], relatesTo: [] };
+  for (const link of outgoing) {
+    (link.type === "BLOCKS" ? links.blocks : links.relatesTo).push(entry(link.id, link.target));
+  }
+  for (const link of incoming) {
+    (link.type === "BLOCKS" ? links.blockedBy : links.relatesTo).push(entry(link.id, link.source));
+  }
+  links.blocks.sort(byNumber);
+  links.blockedBy.sort(byNumber);
+  links.relatesTo.sort(byNumber);
+  return links;
 }

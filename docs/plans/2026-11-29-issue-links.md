@@ -168,7 +168,7 @@ Notes for whoever runs this plan:
   - **Type fixes:** any component that builds `IssueDTO` by hand (check with `tsc`) gets `blocked`.
 - Verify: `npm test`, then `npm run check`.
 - Covers: AC 2 (reading), 8, 9
-- [ ] Done
+- [x] Done
 
 ## Task 7: Enforce the blocking rule
 - Files: `src/lib/issue-actions.ts`, `src/lib/issue-links.ts`, `tests/api.test.ts`

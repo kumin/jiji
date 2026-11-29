@@ -2119,6 +2119,87 @@ describe("issue links: remove", () => {
   });
 });
 
+type LinkEntryJson = { linkId: string; id: string; key: string; title: string; status: string };
+type LinksJson = { blocks: LinkEntryJson[]; blockedBy: LinkEntryJson[]; relatesTo: LinkEntryJson[] };
+
+/** Move an issue through the workflow, one legal step at a time. */
+async function stepTo(client: Client, issueId: string, ...statuses: string[]) {
+  for (const status of statuses) {
+    const response = await client.request(`/api/issues/${issueId}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    });
+    assert.equal(response.status, 200, `${issueId} → ${status}`);
+  }
+}
+
+describe("issue links: reading", () => {
+  const member = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Link Reader", "MEMBER");
+  });
+
+  async function getIssue(id: string) {
+    const response = await member.request(`/api/issues/${id}`);
+    assert.equal(response.status, 200);
+    return (await response.json()).issue as { blocked: boolean; links: LinksJson };
+  }
+
+  it("shows each link on both issues", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E read A");
+    const b = await newIssue(member, "E2E read B");
+    const c = await newIssue(member, "E2E read C");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key });
+
+    const onA = await getIssue(a.id);
+    assert.deepEqual(onA.links.blocks.map((entry) => entry.key), [b.key]);
+    assert.deepEqual(onA.links.relatesTo.map((entry) => entry.key), [c.key]);
+    assert.deepEqual(onA.links.blockedBy, []);
+    assert.deepEqual(Object.keys(onA.links.blocks[0]!).sort(), [
+      "id",
+      "key",
+      "linkId",
+      "status",
+      "title",
+    ]);
+
+    assert.deepEqual((await getIssue(b.id)).links.blockedBy.map((entry) => entry.key), [a.key]);
+    assert.deepEqual((await getIssue(c.id)).links.relatesTo.map((entry) => entry.key), [a.key]);
+  });
+
+  it("flags an issue as blocked until its blockers are done", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E blocker");
+    const b = await newIssue(member, "E2E blocked");
+    await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+
+    assert.equal((await getIssue(b.id)).blocked, true);
+    const list = await member.request(`/api/issues?dashboardId=${testDashboardId}`);
+    const listed = ((await list.json()).issues as Array<{ id: string; blocked: boolean }>).find(
+      (issue) => issue.id === b.id,
+    );
+    assert.equal(listed?.blocked, true, "blocked in the list too");
+    assert.equal((await getIssue(a.id)).blocked, false, "the blocker itself isn't blocked");
+
+    await stepTo(member, a.id, "IN_PROGRESS", "IN_REVIEW", "DONE");
+    assert.equal((await getIssue(b.id)).blocked, false, "unblocked once the blocker is done");
+  });
+
+  it("drops a deleted issue's links", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E keeps");
+    const c = await newIssue(member, "E2E deleted");
+    await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key });
+    const deleted = await member.request(`/api/issues/${c.id}`, { method: "DELETE" });
+    assert.equal(deleted.status, 204);
+    assert.deepEqual((await getIssue(a.id)).links.relatesTo, []);
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {
