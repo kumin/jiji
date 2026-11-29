@@ -132,7 +132,7 @@ Notes for whoever runs this plan:
   - The route mirrors the issue `DELETE` route.
 - Verify: `npm test`.
 - Covers: AC 5 (remove), 6
-- [ ] Done
+- [x] Done
 
 ## Task 6: Show links and the `blocked` flag on issues
 - Files:
