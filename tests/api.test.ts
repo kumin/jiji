@@ -1922,6 +1922,139 @@ describe("security hardening", () => {
   });
 });
 
+type IssueRef = { id: string; key: string };
+
+/** An issue created through the API by `client`, cleaned up after the run. */
+async function newIssue(client: Client, title: string): Promise<IssueRef> {
+  const response = await client.request("/api/issues", {
+    method: "POST",
+    body: JSON.stringify({ title, dashboardId: testDashboardId }),
+  });
+  assert.equal(response.status, 201, `create ${title}`);
+  const { issue } = await response.json();
+  created.push(issue.id);
+  return { id: issue.id, key: issue.key };
+}
+
+/** POST /api/issues/{id}/links as `client`. */
+function linkIssue(client: Client, issueId: string, body: Record<string, unknown>) {
+  return client.request(`/api/issues/${issueId}/links`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+async function linkCount(...ids: string[]) {
+  const { prisma } = await import("@/lib/prisma");
+  return prisma.issueLink.count({
+    where: { OR: [{ sourceId: { in: ids } }, { targetId: { in: ids } }] },
+  });
+}
+
+describe("issue links: create", () => {
+  const member = createClient();
+  const viewer = createClient();
+
+  before(async () => {
+    if (!canAuth()) return;
+    await signInAs(member, "E2E Linker", "MEMBER");
+    await signInAs(viewer, "E2E Link Viewer", "VIEWER");
+  });
+
+  it("creates each link type, by key or by id", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E link A");
+    const b = await newIssue(member, "E2E link B");
+    const c = await newIssue(member, "E2E link C");
+
+    const blocks = await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    assert.equal(blocks.status, 201);
+    const { link } = await blocks.json();
+    assert.equal(link.type, "BLOCKS");
+    assert.equal(link.source.key, a.key);
+    assert.equal(link.target.key, b.key);
+    assert.deepEqual(Object.keys(link.target).sort(), ["id", "key", "status", "title"]);
+
+    const blockedBy = await linkIssue(member, c.id, { type: "BLOCKED_BY", issue: a.id });
+    assert.equal(blockedBy.status, 201);
+    const reversed = (await blockedBy.json()).link;
+    assert.equal(reversed.type, "BLOCKS");
+    assert.equal(reversed.source.key, a.key, "BLOCKED_BY stores the other issue as the blocker");
+    assert.equal(reversed.target.key, c.key);
+
+    const relates = await linkIssue(member, b.id, { type: "RELATES_TO", issue: c.key });
+    assert.equal(relates.status, 201);
+    assert.equal((await relates.json()).link.type, "RELATES_TO");
+  });
+
+  it("rejects bad input without creating anything", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E link bad input");
+    for (const [body, field, message] of [
+      [{ type: "BLOCKS", issue: a.key }, "issue", "An issue can't link to itself"],
+      [{ type: "BLOCKS", issue: "JIJI-999999" }, "issue", "Issue JIJI-999999 not found"],
+      [{ type: "BLOCKS" }, "issue", "Issue is required"],
+      [{ type: "DUPLICATES", issue: "JIJI-1" }, "type", undefined],
+    ] as const) {
+      const response = await linkIssue(member, a.id, body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      const json = await response.json();
+      assert.ok(json.fields?.[field], `${JSON.stringify(body)} → fields.${field}`);
+      if (message) assert.equal(json.fields[field], message);
+    }
+    assert.equal(await linkCount(a.id), 0);
+
+    const missing = await linkIssue(member, "does-not-exist", { type: "BLOCKS", issue: a.key });
+    assert.equal(missing.status, 404);
+  });
+
+  it("refuses duplicates and loops", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E loop A");
+    const b = await newIssue(member, "E2E loop B");
+    const c = await newIssue(member, "E2E loop C");
+    assert.equal((await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key })).status, 201);
+
+    const again = await linkIssue(member, a.id, { type: "BLOCKS", issue: b.key });
+    assert.equal(again.status, 409);
+    assert.equal((await again.json()).error, "Those issues are already linked");
+
+    const reverse = await linkIssue(member, b.id, { type: "BLOCKS", issue: a.key });
+    assert.equal(reverse.status, 409);
+    const reverseJson = await reverse.json();
+    assert.equal(reverseJson.error, `That would make a loop: ${a.key} already blocks ${b.key}`);
+    assert.deepEqual(reverseJson.path, [a.key, b.key]);
+
+    assert.equal((await linkIssue(member, b.id, { type: "BLOCKS", issue: c.key })).status, 201);
+    const chain = await linkIssue(member, c.id, { type: "BLOCKS", issue: a.key });
+    assert.equal(chain.status, 409);
+    assert.deepEqual((await chain.json()).path, [a.key, b.key, c.key]);
+
+    assert.equal((await linkIssue(member, a.id, { type: "RELATES_TO", issue: c.key })).status, 201);
+    const relatesBack = await linkIssue(member, c.id, { type: "RELATES_TO", issue: a.key });
+    assert.equal(relatesBack.status, 409);
+    assert.equal((await relatesBack.json()).error, "Those issues are already linked");
+    assert.equal(await linkCount(a.id, b.id, c.id), 3);
+  });
+
+  it("refuses Viewers and anonymous callers", async (t) => {
+    if (!canAuth()) return t.skip("no dev-login provider");
+    const a = await newIssue(member, "E2E link perms A");
+    const b = await newIssue(member, "E2E link perms B");
+    const refused = await linkIssue(viewer, a.id, { type: "BLOCKS", issue: b.key });
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).reason, "Viewers can't edit issues");
+    const anonymous = await fetch(`${BASE}/api/issues/${a.id}/links`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "BLOCKS", issue: b.key }),
+      redirect: "manual",
+    });
+    assert.equal(anonymous.status, 401);
+    assert.equal(await linkCount(a.id, b.id), 0);
+  });
+});
+
 // Registered last so it runs after every other cleanup: an open Prisma pool
 // connection would otherwise keep the test process alive for minutes.
 after(async () => {

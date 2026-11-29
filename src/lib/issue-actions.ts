@@ -34,6 +34,8 @@ export type ActionErrorBody = {
   fields?: Record<string, string>;
   from?: IssueStatus;
   allowed?: readonly IssueStatus[];
+  /** Issue keys forming the chain that a new BLOCKS link would close into a loop. */
+  path?: string[];
 };
 
 export type ActionError = { ok: false; status: number; body: ActionErrorBody };

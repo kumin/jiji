@@ -48,3 +48,19 @@ export type ApiTokenDTO = {
   lastUsedAt: string | null;
   expiresAt: string;
 };
+
+/** The other issue in a link, as much as a link list needs to show. */
+export type LinkedIssueDTO = {
+  id: string;
+  key: string;
+  title: string;
+  status: IssueStatus;
+};
+
+/** A stored link. For BLOCKS the source blocks the target. */
+export type IssueLinkDTO = {
+  id: string;
+  type: "BLOCKS" | "RELATES_TO";
+  source: LinkedIssueDTO;
+  target: LinkedIssueDTO;
+};
