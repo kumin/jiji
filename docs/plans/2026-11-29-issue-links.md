@@ -260,7 +260,7 @@ Notes for whoever runs this plan:
   - **Workflow rules section:** add the blocking rule. A blocked issue can't move to DONE until every issue blocking it is DONE, and already-DONE issues stay DONE.
 - Verify: read it through.
 - Covers: docs
-- [ ] Done
+- [x] Done
 
 ## Task 12: Final check
 - [ ] With the dev server running, `npm run check` passes with everything green and 0 skipped.
