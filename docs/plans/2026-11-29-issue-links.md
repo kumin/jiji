@@ -214,7 +214,7 @@ Notes for whoever runs this plan:
   - **Tool descriptions** explain the blocking rule.
 - Verify: `npm test`, then `npm run check`.
 - Covers: AC 7 (MCP), 11
-- [ ] Done
+- [x] Done
 
 ## Task 9: Links section on the issue page and popup
 - Files:

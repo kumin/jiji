@@ -16,6 +16,7 @@ import {
 } from "@/lib/issue-actions";
 import { type Actor, denyReason } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { addLink, getIssueLinks, removeLinksBetween } from "@/lib/issue-links";
 import { listDashboards, listUsers } from "@/lib/queries";
 
 import { formatActionError } from "./errors";
@@ -35,7 +36,8 @@ export function toolError(message: string): CallToolResult {
 const ISSUE_REF_DESCRIPTION = "The issue's key (e.g. JIJI-12) or its id.";
 
 const WORKFLOW =
-  "Statuses move one step at a time: TODO → IN_PROGRESS → IN_REVIEW → DONE, and back one step.";
+  "Statuses move one step at a time: TODO → IN_PROGRESS → IN_REVIEW → DONE, and back one step. " +
+  "An issue can't move to DONE while any issue blocking it isn't DONE.";
 
 /** Fields an issue can be created or edited with (status is separate; see transition_issue). */
 const issueFieldShape = {
@@ -162,6 +164,7 @@ export function createJijiServer(actor: Actor): McpServer {
           dashboard: issue.dashboard.name,
           dueDate: issue.dueDate?.toISOString() ?? null,
           updatedAt: issue.updatedAt.toISOString(),
+          blocked: issue.incomingLinks.length > 0,
         })),
       });
     },
@@ -171,13 +174,16 @@ export function createJijiServer(actor: Actor): McpServer {
     "get_issue",
     {
       title: "Get an issue",
-      description: "One issue with all its fields, assignee, reporter and dashboard.",
+      description:
+        "One issue with all its fields, assignee, reporter, dashboard and links " +
+        "(blocks, blockedBy, relatesTo). `blocked` means an issue blocking it isn't DONE.",
       inputSchema: { issue: z.string().min(1).describe(ISSUE_REF_DESCRIPTION) },
       annotations: { readOnlyHint: true },
     },
     async ({ issue: ref }) => {
       const issue = await findIssue(ref);
-      return issue ? toolJson(toIssueDTO(issue)) : issueNotFound(ref);
+      if (!issue) return issueNotFound(ref);
+      return toolJson({ ...toIssueDTO(issue), links: await getIssueLinks(issue.id) });
     },
   );
 
@@ -258,6 +264,42 @@ export function createJijiServer(actor: Actor): McpServer {
         const result = await deleteIssue(actor, id);
         return result.ok ? { ok: true, value: { deleted: result.value.key } } : result;
       });
+    },
+  );
+
+  server.registerTool(
+    "link_issues",
+    {
+      title: "Link two issues",
+      description:
+        "Link `issue` to `target`. BLOCKS: issue blocks target (target can't be finished " +
+        "until issue is DONE). BLOCKED_BY: target blocks issue. RELATES_TO: they're " +
+        "related. Loops of blocks are refused. Viewers can't link issues.",
+      inputSchema: {
+        issue: z.string().min(1).describe(ISSUE_REF_DESCRIPTION),
+        type: z.enum(["BLOCKS", "BLOCKED_BY", "RELATES_TO"]),
+        target: z.string().min(1).describe("The other issue's key (e.g. JIJI-7) or id."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ issue: ref, type, target }) => {
+      return withIssue(actor, ref, (id) => addLink(actor, id, { type, issue: target }));
+    },
+  );
+
+  server.registerTool(
+    "unlink_issues",
+    {
+      title: "Unlink two issues",
+      description: "Remove every link between `issue` and `target`, of any type or direction.",
+      inputSchema: {
+        issue: z.string().min(1).describe(ISSUE_REF_DESCRIPTION),
+        target: z.string().min(1).describe("The other issue's key (e.g. JIJI-7) or id."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ issue: ref, target }) => {
+      return withIssue(actor, ref, (id) => removeLinksBetween(actor, id, target));
     },
   );
 

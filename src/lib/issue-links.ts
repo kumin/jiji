@@ -283,3 +283,38 @@ export async function blockedRefusal(issue: {
     blockedBy: blockers.map((blocker) => blocker.key),
   });
 }
+
+/**
+ * Remove every link between two issues, whatever its type or direction. For
+ * MCP, where naming the two issues is easier than finding a link id.
+ */
+export async function removeLinksBetween(
+  actor: Actor,
+  issueId: string,
+  otherRef: string,
+): Promise<ActionResult<{ removed: number }>> {
+  const reason = denyReason(actor, "issue:edit");
+  if (reason) return fail(403, { error: "Forbidden", reason });
+
+  const [issue, other] = await Promise.all([
+    prisma.issue.findUnique({ where: { id: issueId }, select: { id: true, number: true } }),
+    prisma.issue.findUnique({ where: parseIssueRef(otherRef), select: { id: true, number: true } }),
+  ]);
+  if (!issue) return fail(404, { error: "Issue not found" });
+  if (!other) return fail(404, { error: `Issue ${otherRef.trim()} not found` });
+
+  const { count } = await prisma.issueLink.deleteMany({
+    where: {
+      OR: [
+        { sourceId: issue.id, targetId: other.id },
+        { sourceId: other.id, targetId: issue.id },
+      ],
+    },
+  });
+  if (count === 0) {
+    return fail(404, {
+      error: `${issueKey(issue.number)} and ${issueKey(other.number)} aren't linked`,
+    });
+  }
+  return { ok: true, value: { removed: count } };
+}
