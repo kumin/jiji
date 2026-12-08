@@ -8,6 +8,7 @@ import {
   isDashboardForeignKeyViolation,
 } from "@/lib/dashboard-service";
 import { canTransition, issueKey, STATUS_META, TRANSITIONS } from "@/lib/issue";
+import { blockedRefusal } from "@/lib/issue-links";
 import { ISSUE_INCLUDE, toIssueDTO } from "@/lib/issue-service";
 import { type Actor, denyReason } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
@@ -34,6 +35,10 @@ export type ActionErrorBody = {
   fields?: Record<string, string>;
   from?: IssueStatus;
   allowed?: readonly IssueStatus[];
+  /** Issue keys forming the chain that a new BLOCKS link would close into a loop. */
+  path?: string[];
+  /** Keys of the unfinished issues that stop this one moving to DONE. */
+  blockedBy?: string[];
 };
 
 export type ActionError = { ok: false; status: number; body: ActionErrorBody };
@@ -129,8 +134,18 @@ export async function updateIssue(
     if (!dashboard) return DASHBOARD_NOT_FOUND();
   }
 
-  const existing = await prisma.issue.findUnique({ where: { id }, select: { id: true } });
+  const existing = await prisma.issue.findUnique({
+    where: { id },
+    select: { id: true, number: true, status: true },
+  });
   if (!existing) return ISSUE_NOT_FOUND();
+
+  // The edit form can set the status directly; finishing still has to wait for
+  // every blocker, the same as a transition.
+  if (changes.status === "DONE" && existing.status !== "DONE") {
+    const refusal = await blockedRefusal(existing);
+    if (refusal) return refusal;
+  }
 
   try {
     const issue = await prisma.issue.update({ where: { id }, data: changes, include: ISSUE_INCLUDE });
@@ -192,6 +207,11 @@ export async function transitionIssue(
       from: issue.status,
       allowed: TRANSITIONS[issue.status],
     });
+  }
+
+  if (status === "DONE") {
+    const refusal = await blockedRefusal(issue);
+    if (refusal) return refusal;
   }
 
   const updated = await prisma.issue.update({

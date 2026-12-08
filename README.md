@@ -20,6 +20,9 @@ Built with Next.js 15 (App Router), TypeScript, Auth.js 5, Prisma 7 and Postgres
 - **Board view** — drag cards between columns, with optimistic updates.
 - **Keys** — issues are numbered automatically and addressed as `JIJI-1`,
   `JIJI-2`, …
+- **Links** — an issue can block another, or relate to it. Links show on the
+  issue page and popup, blocked issues get a "Blocked" badge on the board and
+  list, and an issue can't move to Done until everything blocking it is Done.
 
 ## Stack notes
 
@@ -239,10 +242,12 @@ The tools:
 | `whoami` | Who the token belongs to, and their role |
 | `list_dashboards`, `list_users` | Dashboards (with issue counts) and people (with roles) |
 | `search_issues` | Filter by dashboard, status, priority, assignee (`me`, `none` or an id) and text; newest first |
-| `get_issue` | One issue, by key (`JIJI-12`) or id |
+| `get_issue` | One issue, by key (`JIJI-12`) or id, with its links |
 | `create_issue`, `update_issue` | Create an issue as you, or change its fields. Status isn't one of them |
 | `transition_issue` | Move an issue one workflow step |
 | `delete_issue` | Delete an issue (Members: only ones they reported) |
+| `link_issues` | Link two issues: `BLOCKS`, `BLOCKED_BY` or `RELATES_TO` |
+| `unlink_issues` | Remove every link between two issues |
 
 A refused action comes back as a message Claude can act on, such as
 `Forbidden: Viewers can't edit issues`.
@@ -327,7 +332,9 @@ validated.
 | `GET` | `/api/issues/:id` | Single issue |
 | `PATCH` | `/api/issues/:id` | Partial update; omitted fields are left untouched |
 | `DELETE` | `/api/issues/:id` | `204` on success |
-| `POST` | `/api/issues/:id/transition` | Workflow-guarded status change; `409` if the move is illegal |
+| `POST` | `/api/issues/:id/transition` | Workflow-guarded status change; `409` if the move is illegal or the issue is blocked |
+| `POST` | `/api/issues/:id/links` | `{ "type": "BLOCKS" \| "BLOCKED_BY" \| "RELATES_TO", "issue": "JIJI-7" }`. `400` for a self-link or unknown issue, `409` for a duplicate or a loop of blocks |
+| `DELETE` | `/api/issues/:id/links/:linkId` | Remove a link from either of its issues; `404` if it doesn't involve this issue |
 | `GET` | `/api/users` | Every user, with their `role` |
 | `PATCH` | `/api/users/:id` | `{ "role": "ADMIN" \| "MEMBER" \| "VIEWER" }`. Admins only; `409` when it would leave no Admin |
 | `GET` | `/api/tokens` | Your API tokens (never the token itself) |
@@ -374,6 +381,12 @@ In Progress  → To Do, In Review
 In Review    → In Progress, Done
 Done         → In Review
 ```
+
+**Blocked issues.** If JIJI-1 blocks JIJI-2, JIJI-2 can't move to Done (by the
+board, the status dropdown, the edit form, the API or MCP) until JIJI-1 is
+Done. The `409` names every open blocker, e.g. `JIJI-2 is blocked by JIJI-1
+(In Progress)`. Every other move is still allowed, and an issue that is already
+Done stays Done if it later becomes blocked. Blocks can't form a loop.
 
 ## Layout
 
